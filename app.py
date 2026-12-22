@@ -37,7 +37,7 @@ if st.button("🚀 Start Research", type="primary"):
             client = get_gemini_client()
 
             response = client.models.generate_content(
-                model="gemini-2.5-flash-lite",
+                model="gemini-3.5-flash-lite",
                 contents=f"Create a short research plan for: {topic}"
             )
 
