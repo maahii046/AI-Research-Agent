@@ -4,10 +4,11 @@ from google import genai
 import requests
 import xml.etree.ElementTree as ET
 import json
+import re
 
-# -----------------------------------
-# PAGE CONFIGURATION
-# -----------------------------------
+# ==========================================
+# 1. PAGE CONFIGURATION
+# ==========================================
 
 st.set_page_config(
     page_title="AI Research Agent",
@@ -15,9 +16,9 @@ st.set_page_config(
     layout="wide"
 )
 
-# -----------------------------------
-# GEMINI CONNECTION
-# -----------------------------------
+# ==========================================
+# 2. GEMINI CONNECTION
+# ==========================================
 
 @st.cache_resource
 def get_gemini_client():
@@ -25,14 +26,14 @@ def get_gemini_client():
     return genai.Client(api_key=api_key)
 
 
-# -----------------------------------
-# RESEARCH DOMAIN DETECTION
-# -----------------------------------
+# ==========================================
+# 3. RESEARCH DOMAIN DETECTION
+# ==========================================
 
 def detect_research_domain(client, topic):
 
     prompt = f"""
-    Analyze this research topic and identify its domain.
+    Classify this research topic.
 
     Topic: {topic}
 
@@ -42,13 +43,13 @@ def detect_research_domain(client, topic):
     - general_academic
     - software_technical
 
-    Recommend the appropriate research source:
+    Select the source:
     - biomedical: PubMed
     - computer_science: arXiv
     - general_academic: OpenAlex
     - software_technical: Official Documentation and GitHub
 
-    Return ONLY valid JSON in this format:
+    Return only valid JSON:
 
     {{
         "domain": "domain_name",
@@ -68,9 +69,9 @@ def detect_research_domain(client, topic):
     return json.loads(result)
 
 
-# -----------------------------------
-# ARXIV RESEARCH PAPER RETRIEVAL
-# -----------------------------------
+# ==========================================
+# 4. ARXIV RESEARCH RETRIEVAL
+# ==========================================
 
 def search_arxiv(topic, max_results=5):
 
@@ -104,35 +105,23 @@ def search_arxiv(topic, max_results=5):
     for entry in root.findall("atom:entry", namespace):
 
         title = entry.findtext(
-            "atom:title",
-            default="No title",
-            namespaces=namespace
+            "atom:title", "No title", namespace
         )
 
         abstract = entry.findtext(
-            "atom:summary",
-            default="No abstract",
-            namespaces=namespace
+            "atom:summary", "No abstract", namespace
         )
 
         published = entry.findtext(
-            "atom:published",
-            default="Unknown",
-            namespaces=namespace
+            "atom:published", "Unknown", namespace
         )
 
         paper_url = entry.findtext(
-            "atom:id",
-            default="",
-            namespaces=namespace
+            "atom:id", "", namespace
         )
 
         authors = [
-            author.findtext(
-                "atom:name",
-                default="Unknown",
-                namespaces=namespace
-            )
+            author.findtext("atom:name", "Unknown", namespace)
             for author in entry.findall("atom:author", namespace)
         ]
 
@@ -141,15 +130,181 @@ def search_arxiv(topic, max_results=5):
             "abstract": " ".join(abstract.split()),
             "published": published[:10],
             "url": paper_url,
-            "authors": authors
+            "authors": authors,
+            "source": "arXiv"
         })
 
     return papers
 
 
-# -----------------------------------
-# STREAMLIT INTERFACE
-# -----------------------------------
+# ==========================================
+# 5. PUBMED RESEARCH RETRIEVAL
+# ==========================================
+
+def search_pubmed(topic, max_results=5):
+
+    base_url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
+
+    # Search PubMed
+    search_response = requests.get(
+        base_url + "esearch.fcgi",
+        params={
+            "db": "pubmed",
+            "term": topic,
+            "retmax": max_results,
+            "retmode": "json",
+            "sort": "relevance"
+        },
+        timeout=30
+    )
+
+    search_response.raise_for_status()
+
+    search_data = search_response.json()
+
+    pmids = search_data.get(
+        "esearchresult", {}
+    ).get("idlist", [])
+
+    if not pmids:
+        return []
+
+    # Fetch article details
+    fetch_response = requests.get(
+        base_url + "efetch.fcgi",
+        params={
+            "db": "pubmed",
+            "id": ",".join(pmids),
+            "retmode": "xml"
+        },
+        timeout=30
+    )
+
+    fetch_response.raise_for_status()
+
+    root = ET.fromstring(fetch_response.content)
+
+    papers = []
+
+    for article in root.findall(".//PubmedArticle"):
+
+        title_element = article.find(
+            ".//ArticleTitle"
+        )
+
+        title = (
+            "".join(title_element.itertext()).strip()
+            if title_element is not None
+            else "No title"
+        )
+
+        abstract_parts = []
+
+        for part in article.findall(
+            ".//Abstract/AbstractText"
+        ):
+            text = "".join(part.itertext()).strip()
+            if text:
+                label = part.attrib.get("Label", "")
+                if label:
+                    abstract_parts.append(f"{label}: {text}")
+                else:
+                    abstract_parts.append(text)
+
+        abstract = " ".join(abstract_parts)
+
+        pmid = article.findtext(
+            ".//PMID", default=""
+        )
+
+        authors = []
+
+        for author in article.findall(
+            ".//AuthorList/Author"
+        ):
+            collective = author.findtext(
+                "CollectiveName"
+            )
+
+            last = author.findtext("LastName", "")
+            first = author.findtext("ForeName", "")
+
+            name = collective or " ".join(
+                part for part in [first, last] if part
+            )
+
+            if name:
+                authors.append(name)
+
+        pub_date = article.find(
+            ".//JournalIssue/PubDate"
+        )
+
+        published = "Unknown"
+
+        if pub_date is not None:
+            year = pub_date.findtext("Year", "")
+            month = pub_date.findtext("Month", "")
+            published = " ".join(
+                part for part in [year, month] if part
+            ) or "Unknown"
+
+        papers.append({
+            "title": title,
+            "abstract": abstract or "Abstract not available",
+            "published": published,
+            "url": f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+            "authors": authors,
+            "source": "PubMed"
+        })
+
+    return papers
+
+
+# ==========================================
+# 6. DISPLAY RESEARCH PAPERS
+# ==========================================
+
+def display_papers(papers):
+
+    if not papers:
+        st.warning("No research papers found.")
+        return
+
+    st.success(
+        f"Successfully retrieved {len(papers)} research papers!"
+    )
+
+    for i, paper in enumerate(papers, 1):
+
+        with st.expander(
+            f"{i}. {paper['title']}"
+        ):
+
+            st.write(
+                "**Source:** " + paper["source"]
+            )
+
+            st.write(
+                "**Authors:** " +
+                (", ".join(paper["authors"]) or "Not available")
+            )
+
+            st.write(
+                "**Published:** " + paper["published"]
+            )
+
+            st.write("**Abstract:**")
+            st.write(paper["abstract"])
+
+            st.markdown(
+                f"[Read Research Paper]({paper['url']})"
+            )
+
+
+# ==========================================
+# 7. MAIN APPLICATION
+# ==========================================
 
 st.title("🔬 AI Research Agent")
 
@@ -182,11 +337,12 @@ if st.button("🚀 Start Research", type="primary"):
 
             client = get_gemini_client()
 
-            # STEP 1: DETECT DOMAIN
-
+            # DOMAIN DETECTION
             with st.spinner("Identifying research domain..."):
 
-                result = detect_research_domain(client, topic)
+                result = detect_research_domain(
+                    client, topic
+                )
 
             domain = result["domain"].lower().strip()
             source = result["source"]
@@ -195,82 +351,67 @@ if st.button("🚀 Start Research", type="primary"):
             st.success("Research domain identified!")
 
             st.subheader("📌 Research Domain")
-
             st.write(domain.replace("_", " ").title())
 
             st.subheader("🔎 Recommended Research Source")
-
             st.info(source)
 
             st.write(reason)
 
             st.divider()
 
-            # STEP 2: RETRIEVE PAPERS FROM ARXIV
+            # SOURCE ROUTING
+            if domain == "biomedical":
 
-            if domain == "computer_science":
+                st.subheader("📚 Research Papers from PubMed")
+
+                with st.spinner(
+                    "Searching PubMed for biomedical research..."
+                ):
+                    papers = search_pubmed(topic)
+
+                display_papers(papers)
+
+            elif domain == "computer_science":
 
                 st.subheader("📚 Research Papers from arXiv")
 
-                with st.spinner("Searching arXiv for research papers..."):
+                with st.spinner(
+                    "Searching arXiv for research papers..."
+                ):
+                    papers = search_arxiv(topic)
 
-                    papers = search_arxiv(topic, max_results=5)
+                display_papers(papers)
 
-                if papers:
+            elif domain == "general_academic":
 
-                    st.success(
-                        f"Retrieved {len(papers)} research papers!"
-                    )
+                st.info(
+                    "OpenAlex integration is coming in the next upgrade."
+                )
 
-                    for i, paper in enumerate(papers, 1):
+            elif domain == "software_technical":
 
-                        with st.expander(
-                            f"{i}. {paper['title']}"
-                        ):
-
-                            st.write(
-                                "**Authors:** "
-                                + ", ".join(paper["authors"])
-                            )
-
-                            st.write(
-                                "**Published:** "
-                                + paper["published"]
-                            )
-
-                            st.write("**Abstract:**")
-
-                            st.write(paper["abstract"])
-
-                            st.markdown(
-                                f"[Read Research Paper]({paper['url']})"
-                            )
-
-                else:
-
-                    st.warning(
-                        "No research papers found for this topic."
-                    )
+                st.info(
+                    "Official documentation and GitHub integration "
+                    "will be added in the next upgrade."
+                )
 
             else:
 
-                st.info(
-                    f"Automatic paper retrieval from {source} "
-                    "will be added in a future upgrade. "
-                    "Currently, only arXiv retrieval is connected."
+                st.warning(
+                    "The detected domain is not supported yet."
                 )
 
         except json.JSONDecodeError:
 
             st.error(
-                "Gemini returned an invalid response. "
-                "Please try again."
+                "Gemini returned an invalid response. Please try again."
             )
 
         except requests.exceptions.RequestException as e:
 
             st.error(
-                f"Could not connect to arXiv: {e}"
+                f"Research source connection failed: {e}"
             )
 
         except Exception as e:
