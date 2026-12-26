@@ -4,7 +4,6 @@ from google import genai
 import requests
 import xml.etree.ElementTree as ET
 import json
-import re
 
 # ==========================================
 # 1. PAGE CONFIGURATION
@@ -33,23 +32,47 @@ def get_gemini_client():
 def detect_research_domain(client, topic):
 
     prompt = f"""
-    Classify this research topic.
+    Classify the MAIN SUBJECT of this research topic.
 
     Topic: {topic}
 
     Choose exactly one domain:
-    - biomedical
-    - computer_science
-    - general_academic
-    - software_technical
 
-    Select the source:
-    - biomedical: PubMed
-    - computer_science: arXiv
-    - general_academic: OpenAlex
-    - software_technical: Official Documentation and GitHub
+    1. biomedical
+       Healthcare, medicine, diseases, clinical research,
+       biology, biotechnology and drug discovery.
 
-    Return only valid JSON:
+    2. computer_science
+       Artificial intelligence, machine learning,
+       computer science, algorithms, quantum computing
+       and theoretical computing.
+
+    3. software_technical
+       Software libraries, frameworks, APIs,
+       programming tools, migrations and technical
+       implementation or version changes.
+
+    4. general_academic
+       Engineering, mathematics, economics,
+       environmental science, education, social sciences
+       and other academic subjects.
+
+    IMPORTANT:
+    - Healthcare applications should be biomedical
+      even when they involve AI.
+    - General AI methods should be computer_science.
+    - Specific software framework migrations should be
+      software_technical.
+    - Choose the subject being investigated, not merely
+      the technology mentioned.
+
+    Recommended sources:
+    biomedical: PubMed
+    computer_science: arXiv
+    software_technical: Official Documentation and GitHub
+    general_academic: OpenAlex
+
+    Return ONLY valid JSON:
 
     {{
         "domain": "domain_name",
@@ -145,7 +168,6 @@ def search_pubmed(topic, max_results=5):
 
     base_url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 
-    # Search PubMed
     search_response = requests.get(
         base_url + "esearch.fcgi",
         params={
@@ -160,16 +182,13 @@ def search_pubmed(topic, max_results=5):
 
     search_response.raise_for_status()
 
-    search_data = search_response.json()
-
-    pmids = search_data.get(
+    pmids = search_response.json().get(
         "esearchresult", {}
     ).get("idlist", [])
 
     if not pmids:
         return []
 
-    # Fetch article details
     fetch_response = requests.get(
         base_url + "efetch.fcgi",
         params={
@@ -188,9 +207,7 @@ def search_pubmed(topic, max_results=5):
 
     for article in root.findall(".//PubmedArticle"):
 
-        title_element = article.find(
-            ".//ArticleTitle"
-        )
+        title_element = article.find(".//ArticleTitle")
 
         title = (
             "".join(title_element.itertext()).strip()
@@ -200,12 +217,13 @@ def search_pubmed(topic, max_results=5):
 
         abstract_parts = []
 
-        for part in article.findall(
-            ".//Abstract/AbstractText"
-        ):
+        for part in article.findall(".//Abstract/AbstractText"):
+
             text = "".join(part.itertext()).strip()
+
             if text:
                 label = part.attrib.get("Label", "")
+
                 if label:
                     abstract_parts.append(f"{label}: {text}")
                 else:
@@ -213,19 +231,13 @@ def search_pubmed(topic, max_results=5):
 
         abstract = " ".join(abstract_parts)
 
-        pmid = article.findtext(
-            ".//PMID", default=""
-        )
+        pmid = article.findtext(".//PMID", default="")
 
         authors = []
 
-        for author in article.findall(
-            ".//AuthorList/Author"
-        ):
-            collective = author.findtext(
-                "CollectiveName"
-            )
+        for author in article.findall(".//AuthorList/Author"):
 
+            collective = author.findtext("CollectiveName")
             last = author.findtext("LastName", "")
             first = author.findtext("ForeName", "")
 
@@ -236,15 +248,15 @@ def search_pubmed(topic, max_results=5):
             if name:
                 authors.append(name)
 
-        pub_date = article.find(
-            ".//JournalIssue/PubDate"
-        )
+        pub_date = article.find(".//JournalIssue/PubDate")
 
         published = "Unknown"
 
         if pub_date is not None:
+
             year = pub_date.findtext("Year", "")
             month = pub_date.findtext("Month", "")
+
             published = " ".join(
                 part for part in [year, month] if part
             ) or "Unknown"
@@ -262,12 +274,113 @@ def search_pubmed(topic, max_results=5):
 
 
 # ==========================================
-# 6. DISPLAY RESEARCH PAPERS
+# 6. OPENALEX ABSTRACT RECONSTRUCTION
+# ==========================================
+
+def reconstruct_abstract(inverted_index):
+
+    if not inverted_index:
+        return "Abstract not available."
+
+    words = {}
+
+    for word, positions in inverted_index.items():
+
+        for position in positions:
+            words[position] = word
+
+    return " ".join(
+        words[position]
+        for position in sorted(words)
+    )
+
+
+# ==========================================
+# 7. OPENALEX RESEARCH RETRIEVAL
+# ==========================================
+
+def search_openalex(topic, max_results=5):
+
+    url = "https://api.openalex.org/works"
+
+    params = {
+        "search": topic,
+        "per-page": max_results,
+        "select": (
+            "id,doi,title,publication_year,"
+            "authorships,abstract_inverted_index,"
+            "primary_location"
+        )
+    }
+
+    response = requests.get(
+        url,
+        params=params,
+        timeout=30,
+        headers={
+            "User-Agent": "AI-Research-Agent/1.0"
+        }
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
+
+    papers = []
+
+    for work in data.get("results", []):
+
+        title = work.get("title") or "No title"
+
+        abstract = reconstruct_abstract(
+            work.get("abstract_inverted_index")
+        )
+
+        authors = []
+
+        for authorship in work.get("authorships", []):
+
+            author = authorship.get("author", {})
+            name = author.get("display_name")
+
+            if name:
+                authors.append(name)
+
+        primary_location = work.get("primary_location") or {}
+
+        landing_page = primary_location.get(
+            "landing_page_url"
+        )
+
+        paper_url = (
+            landing_page
+            or work.get("doi")
+            or work.get("id")
+            or ""
+        )
+
+        papers.append({
+            "title": title,
+            "abstract": abstract,
+            "published": str(
+                work.get("publication_year") or "Unknown"
+            ),
+            "url": paper_url,
+            "authors": authors,
+            "source": "OpenAlex"
+        })
+
+    return papers
+
+
+# ==========================================
+# 8. DISPLAY RESEARCH PAPERS
 # ==========================================
 
 def display_papers(papers):
 
     if not papers:
+
         st.warning("No research papers found.")
         return
 
@@ -281,9 +394,7 @@ def display_papers(papers):
             f"{i}. {paper['title']}"
         ):
 
-            st.write(
-                "**Source:** " + paper["source"]
-            )
+            st.write("**Source:** " + paper["source"])
 
             st.write(
                 "**Authors:** " +
@@ -297,13 +408,14 @@ def display_papers(papers):
             st.write("**Abstract:**")
             st.write(paper["abstract"])
 
-            st.markdown(
-                f"[Read Research Paper]({paper['url']})"
-            )
+            if paper["url"]:
+                st.markdown(
+                    f"[Read Research Paper]({paper['url']})"
+                )
 
 
 # ==========================================
-# 7. MAIN APPLICATION
+# 9. MAIN STREAMLIT APPLICATION
 # ==========================================
 
 st.title("🔬 AI Research Agent")
@@ -338,6 +450,7 @@ if st.button("🚀 Start Research", type="primary"):
             client = get_gemini_client()
 
             # DOMAIN DETECTION
+
             with st.spinner("Identifying research domain..."):
 
                 result = detect_research_domain(
@@ -351,23 +464,25 @@ if st.button("🚀 Start Research", type="primary"):
             st.success("Research domain identified!")
 
             st.subheader("📌 Research Domain")
+
             st.write(domain.replace("_", " ").title())
 
             st.subheader("🔎 Recommended Research Source")
+
             st.info(source)
 
             st.write(reason)
 
             st.divider()
 
-            # SOURCE ROUTING
+            # AUTOMATIC SOURCE SELECTION
+
             if domain == "biomedical":
 
                 st.subheader("📚 Research Papers from PubMed")
 
-                with st.spinner(
-                    "Searching PubMed for biomedical research..."
-                ):
+                with st.spinner("Searching PubMed..."):
+
                     papers = search_pubmed(topic)
 
                 display_papers(papers)
@@ -376,30 +491,33 @@ if st.button("🚀 Start Research", type="primary"):
 
                 st.subheader("📚 Research Papers from arXiv")
 
-                with st.spinner(
-                    "Searching arXiv for research papers..."
-                ):
+                with st.spinner("Searching arXiv..."):
+
                     papers = search_arxiv(topic)
 
                 display_papers(papers)
 
             elif domain == "general_academic":
 
-                st.info(
-                    "OpenAlex integration is coming in the next upgrade."
-                )
+                st.subheader("📚 Research Papers from OpenAlex")
+
+                with st.spinner("Searching OpenAlex..."):
+
+                    papers = search_openalex(topic)
+
+                display_papers(papers)
 
             elif domain == "software_technical":
 
                 st.info(
-                    "Official documentation and GitHub integration "
-                    "will be added in the next upgrade."
+                    "Official documentation and GitHub "
+                    "integration will be added in the next upgrade."
                 )
 
             else:
 
                 st.warning(
-                    "The detected domain is not supported yet."
+                    "The detected research domain is not supported yet."
                 )
 
         except json.JSONDecodeError:
