@@ -8,9 +8,9 @@ import time
 from ddgs import DDGS
 from google import genai
 
-# =========================================================
+# =====================================================
 # CONFIGURATION
-# =========================================================
+# =====================================================
 
 st.set_page_config(
     page_title="AI Research Agent",
@@ -20,38 +20,31 @@ st.set_page_config(
 
 MODEL_NAME = "gemini-3.5-flash-lite"
 
-GITHUB_API = "https://api.github.com"
-ARXIV_API = "https://export.arxiv.org/api/query"
-PUBMED_SEARCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
-PUBMED_FETCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
-OPENALEX_API = "https://api.openalex.org/works"
-
 st.title("🔬 AI Research Agent")
 st.caption("Your AI-powered multidisciplinary research assistant")
 
-# =========================================================
-# GEMINI CONNECTION
-# =========================================================
+
+# =====================================================
+# GEMINI
+# =====================================================
 
 @st.cache_resource
-def get_gemini_client():
-    api_key = st.secrets.get("GEMINI_API_KEY")
-
-    if not api_key:
-        raise ValueError("GEMINI_API_KEY is missing from Streamlit Secrets.")
-
-    return genai.Client(api_key=api_key)
+def get_client():
+    key = st.secrets.get("GEMINI_API_KEY")
+    if not key:
+        raise ValueError("GEMINI_API_KEY missing from Streamlit Secrets.")
+    return genai.Client(api_key=key)
 
 
 try:
-    client = get_gemini_client()
+    client = get_client()
     st.success("Gemini connection successful!")
 except Exception as e:
     st.error(f"Gemini connection failed: {e}")
     st.stop()
 
 
-def gemini_response(prompt):
+def ask_gemini(prompt):
     response = client.models.generate_content(
         model=MODEL_NAME,
         contents=prompt
@@ -59,7 +52,7 @@ def gemini_response(prompt):
     return response.text
 
 
-def extract_json(text):
+def parse_json(text):
     text = text.strip()
     text = re.sub(r"^```json\s*", "", text)
     text = re.sub(r"^```\s*", "", text)
@@ -67,135 +60,102 @@ def extract_json(text):
     return json.loads(text)
 
 
-# =========================================================
+# =====================================================
 # DOMAIN DETECTION
-# =========================================================
+# =====================================================
 
-def detect_research_domain(topic):
+def detect_domain(topic):
 
     prompt = f"""
-Classify this research topic into exactly ONE domain.
+Classify this research topic into exactly one domain.
 
 Topic: {topic}
 
-Available domains:
+Domains:
 
-1. biomedical
-   Healthcare, medicine, diseases, diagnosis, clinical research,
-   drug discovery, biology and medical applications.
+biomedical:
+Healthcare, medicine, diseases, diagnosis, clinical research,
+drug discovery and biology.
 
-2. computer_science
-   Artificial intelligence algorithms, machine learning,
-   quantum computing, computer science and theoretical computing.
+computer_science:
+AI algorithms, machine learning, quantum computing,
+computer science and theoretical computing.
 
-3. general_academic
-   Academic subjects outside the previous categories,
-   including economics, education, environment and social sciences.
+general_academic:
+Economics, education, environment and other academic subjects.
 
-4. software_technical
-   Software frameworks, programming libraries, API changes,
-   software migration, debugging, developer tools and implementation.
+software_technical:
+Software frameworks, programming libraries, APIs,
+migration, debugging and developer tools.
 
-Important rules:
-- Healthcare and medical topics must be biomedical,
-  even when they involve AI or machine learning.
+Rules:
+- Medical topics must be biomedical, even if they involve AI.
 - Framework migration and API changes must be software_technical.
-- General machine learning research belongs to computer_science.
-- Do not classify a topic based only on the word AI.
+- General machine learning research is computer_science.
+- Do not classify only by the word AI.
 
-Return ONLY valid JSON:
-
+Return only JSON:
 {{
   "domain": "one_domain",
   "source": "recommended source",
   "reason": "short explanation"
 }}
-
-Source mapping:
-biomedical = PubMed
-computer_science = arXiv
-general_academic = OpenAlex
-software_technical = GitHub and Documentation
 """
 
     try:
-        result = gemini_response(prompt)
-        data = extract_json(result)
+        data = parse_json(ask_gemini(prompt))
 
-        valid_domains = [
+        valid = [
             "biomedical",
             "computer_science",
             "general_academic",
             "software_technical"
         ]
 
-        if data.get("domain") not in valid_domains:
-            raise ValueError("Invalid domain returned.")
+        if data.get("domain") not in valid:
+            raise ValueError("Invalid domain.")
 
         return data
 
     except Exception as e:
-        st.error(f"Domain detection error: {e}")
+        st.error(f"Domain detection failed: {e}")
         return None
 
 
-# =========================================================
-# ARXIV RETRIEVAL
-# =========================================================
+# =====================================================
+# ARXIV
+# =====================================================
 
-def search_arxiv(topic, max_results=5):
-
-    params = {
-        "search_query": f"all:{topic}",
-        "start": 0,
-        "max_results": max_results,
-        "sortBy": "relevance"
-    }
+def search_arxiv(topic, limit=5):
 
     response = requests.get(
-        ARXIV_API,
-        params=params,
+        "https://export.arxiv.org/api/query",
+        params={
+            "search_query": f"all:{topic}",
+            "start": 0,
+            "max_results": limit,
+            "sortBy": "relevance"
+        },
         timeout=30
     )
     response.raise_for_status()
 
     root = ET.fromstring(response.text)
-
-    namespace = {
-        "atom": "http://www.w3.org/2005/Atom"
-    }
+    ns = {"a": "http://www.w3.org/2005/Atom"}
 
     papers = []
 
-    for entry in root.findall("atom:entry", namespace):
-
-        title = entry.findtext(
-            "atom:title", default="", namespaces=namespace
-        ).strip()
-
-        abstract = entry.findtext(
-            "atom:summary", default="", namespaces=namespace
-        ).strip()
-
-        link = entry.find(
-            "atom:id", namespace
-        )
-
-        published = entry.findtext(
-            "atom:published", default="", namespaces=namespace
-        )
-
-        authors = [
-            author.findtext("atom:name", default="", namespaces=namespace)
-            for author in entry.findall("atom:author", namespace)
-        ]
+    for entry in root.findall("a:entry", ns):
 
         papers.append({
-            "title": title,
-            "abstract": abstract,
-            "url": link.text if link is not None else "",
-            "authors": ", ".join(authors),
-            "date": published,
+            "title": entry.findtext("a:title", "", ns).strip(),
+            "abstract": entry.findtext("a:summary", "", ns).strip(),
+            "url": entry.findtext("a:id", "", ns),
+            "authors": ", ".join(
+                a.findtext("a:name", "", ns)
+                for a in entry.findall("a:author", ns)
+            ),
+            "date": entry.findtext("a:published", "", ns),
             "source": "arXiv",
             "type": "Research Paper"
         })
@@ -203,74 +163,67 @@ def search_arxiv(topic, max_results=5):
     return papers
 
 
-# =========================================================
-# PUBMED RETRIEVAL
-# =========================================================
+# =====================================================
+# PUBMED
+# =====================================================
 
-def search_pubmed(topic, max_results=5):
+def search_pubmed(topic, limit=5):
 
-    search_params = {
-        "db": "pubmed",
-        "term": topic,
-        "retmax": max_results,
-        "retmode": "json"
-    }
-
-    search_response = requests.get(
-        PUBMED_SEARCH,
-        params=search_params,
+    search = requests.get(
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+        params={
+            "db": "pubmed",
+            "term": topic,
+            "retmax": limit,
+            "retmode": "json"
+        },
         timeout=30
     )
-    search_response.raise_for_status()
+    search.raise_for_status()
 
-    ids = search_response.json().get(
+    ids = search.json().get(
         "esearchresult", {}
     ).get("idlist", [])
 
     if not ids:
         return []
 
-    fetch_params = {
-        "db": "pubmed",
-        "id": ",".join(ids),
-        "retmode": "xml"
-    }
-
-    fetch_response = requests.get(
-        PUBMED_FETCH,
-        params=fetch_params,
+    response = requests.get(
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
+        params={
+            "db": "pubmed",
+            "id": ",".join(ids),
+            "retmode": "xml"
+        },
         timeout=30
     )
-    fetch_response.raise_for_status()
+    response.raise_for_status()
 
-    root = ET.fromstring(fetch_response.text)
-
+    root = ET.fromstring(response.text)
     papers = []
 
     for article in root.findall(".//PubmedArticle"):
 
-        pmid = article.findtext(
-            ".//PMID", default=""
+        pmid = article.findtext(".//PMID", "")
+
+        title_element = article.find(".//ArticleTitle")
+        title = (
+            "".join(title_element.itertext())
+            if title_element is not None else ""
         )
 
-        title = "".join(
-            article.find(".//ArticleTitle").itertext()
-        ) if article.find(".//ArticleTitle") is not None else ""
-
-        abstract_parts = []
-
-        for item in article.findall(".//Abstract/AbstractText"):
-            abstract_parts.append("".join(item.itertext()))
-
-        abstract = " ".join(abstract_parts)
+        abstract = " ".join(
+            "".join(item.itertext())
+            for item in article.findall(".//Abstract/AbstractText")
+        )
 
         authors = []
 
         for author in article.findall(".//Author"):
-            last = author.findtext("LastName", default="")
-            fore = author.findtext("ForeName", default="")
-
-            name = f"{fore} {last}".strip()
+            name = (
+                author.findtext("ForeName", "") + " " +
+                author.findtext("LastName", "")
+            ).strip()
 
             if name:
                 authors.append(name)
@@ -288,83 +241,62 @@ def search_pubmed(topic, max_results=5):
     return papers
 
 
-# =========================================================
-# OPENALEX RETRIEVAL
-# =========================================================
+# =====================================================
+# OPENALEX
+# =====================================================
 
-def reconstruct_abstract(inverted_index):
+def reconstruct_abstract(index):
 
-    if not inverted_index:
+    if not index:
         return ""
 
     words = {}
 
-    for word, positions in inverted_index.items():
+    for word, positions in index.items():
         for position in positions:
             words[position] = word
 
-    return " ".join(
-        words[position]
-        for position in sorted(words)
-    )
+    return " ".join(words[p] for p in sorted(words))
 
 
-def search_openalex(topic, max_results=5):
-
-    params = {
-        "search": topic,
-        "per-page": max_results,
-        "select": (
-            "id,doi,title,publication_year,authorships,"
-            "abstract_inverted_index,primary_location"
-        )
-    }
+def search_openalex(topic, limit=5):
 
     response = requests.get(
-        OPENALEX_API,
-        params=params,
+        "https://api.openalex.org/works",
+        params={
+            "search": topic,
+            "per-page": limit,
+            "select": (
+                "id,doi,title,publication_year,authorships,"
+                "abstract_inverted_index,primary_location"
+            )
+        },
         timeout=30
     )
     response.raise_for_status()
 
-    results = response.json().get("results", [])
-
     papers = []
 
-    for item in results:
+    for item in response.json().get("results", []):
 
-        authors = []
-
-        for authorship in item.get("authorships", []):
-            author = authorship.get("author", {})
-            name = author.get("display_name")
-
-            if name:
-                authors.append(name)
-
-        abstract = reconstruct_abstract(
-            item.get("abstract_inverted_index")
-        )
+        authors = [
+            a.get("author", {}).get("display_name", "")
+            for a in item.get("authorships", [])
+        ]
 
         location = item.get("primary_location") or {}
-        landing_page = location.get("landing_page_url")
+        url = item.get("doi") or location.get("landing_page_url") or item.get("id", "")
 
-        url = (
-            item.get("doi")
-            or landing_page
-            or item.get("id", "")
-        )
-
-        if url.startswith("https://doi.org/"):
-            pass
-        elif url.startswith("10."):
+        if url.startswith("10."):
             url = "https://doi.org/" + url
 
         papers.append({
             "title": item.get("title") or "Untitled",
-            "abstract": abstract,
+            "abstract": reconstruct_abstract(
+                item.get("abstract_inverted_index")
+            ),
             "url": url,
-            "authors": ", ".join(authors),
+            "authors": ", ".join(filter(None, authors)),
             "date": str(item.get("publication_year") or ""),
             "source": "OpenAlex",
             "type": "Academic Research"
@@ -373,11 +305,11 @@ def search_openalex(topic, max_results=5):
     return papers
 
 
-# =========================================================
-# GITHUB RETRIEVAL - IMPROVED
-# =========================================================
+# =====================================================
+# GITHUB
+# =====================================================
 
-def search_github(topic, max_results=5):
+def search_github(topic, limit=5):
 
     headers = {
         "Accept": "application/vnd.github+json",
@@ -395,22 +327,19 @@ def search_github(topic, max_results=5):
 
         try:
             response = requests.get(
-                f"{GITHUB_API}/search/repositories",
+                "https://api.github.com/search/repositories",
                 headers=headers,
                 params={
                     "q": query,
                     "sort": "stars",
                     "order": "desc",
-                    "per_page": max_results
+                    "per_page": limit
                 },
                 timeout=20
             )
 
             if response.status_code == 403:
-                st.warning(
-                    "GitHub API rate limit reached. "
-                    "Some repository results may be missing."
-                )
+                st.warning("GitHub API rate limit reached.")
                 break
 
             response.raise_for_status()
@@ -435,29 +364,28 @@ def search_github(topic, max_results=5):
 
     results = list(repositories.values())
 
-    # Prioritize official LangGraph repository when relevant.
     if "langgraph" in topic.lower():
 
         official = [
-            repo for repo in results
-            if repo["title"].lower() == "langchain-ai/langgraph"
+            r for r in results
+            if r["title"].lower() == "langchain-ai/langgraph"
         ]
 
         others = [
-            repo for repo in results
-            if repo["title"].lower() != "langchain-ai/langgraph"
+            r for r in results
+            if r["title"].lower() != "langchain-ai/langgraph"
         ]
 
         results = official + others
 
-    return results[:max_results]
+    return results[:limit]
 
 
-# =========================================================
-# DOCUMENTATION RETRIEVAL - IMPROVED
-# =========================================================
+# =====================================================
+# DOCUMENTATION SEARCH
+# =====================================================
 
-def search_documentation(topic, max_results=5):
+def search_documentation(topic, limit=5):
 
     queries = [
         f"{topic} official documentation",
@@ -483,42 +411,37 @@ def search_documentation(topic, max_results=5):
             for query in queries:
 
                 try:
-                    search_results = ddgs.text(
-                        query,
-                        max_results=5
-                    )
+                    items = ddgs.text(query, max_results=5)
 
-                    for item in search_results:
+                    for item in items:
 
                         url = item.get("href", "")
                         title = item.get("title", "")
-                        body = item.get("body", "")
+                        description = item.get("body", "")
 
                         if not url or not title:
                             continue
 
                         domain = re.sub(
-                            r"^https?://",
-                            "",
-                            url
+                            r"^https?://", "", url
                         ).split("/")[0].lower()
 
-                        is_trusted = any(
-                            trusted in domain
-                            for trusted in trusted_domains
+                        trusted = any(
+                            d in domain for d in trusted_domains
                         )
 
                         results[url] = {
                             "title": title,
-                            "abstract": body,
+                            "abstract": description,
                             "url": url,
                             "authors": domain,
                             "date": "",
-                            "source": "Official Documentation"
-                            if is_trusted
-                            else "Web Documentation Search",
-                            "type": "Documentation",
-                            "official_candidate": is_trusted
+                            "source": (
+                                "Official Documentation"
+                                if trusted
+                                else "Web Documentation Search"
+                            ),
+                            "type": "Documentation"
                         }
 
                     time.sleep(0.5)
@@ -529,76 +452,73 @@ def search_documentation(topic, max_results=5):
     except Exception as e:
         st.warning(f"Documentation search issue: {e}")
 
-    return list(results.values())[:max_results]
+    return list(results.values())[:limit]
 
 
-# =========================================================
-# SOURCE QUALITY BASELINE
-# =========================================================
+# =====================================================
+# SOURCE QUALITY
+# =====================================================
 
 def estimate_source_quality(source):
 
-    source_name = source.get("source", "")
+    name = source.get("source", "")
     url = source.get("url", "").lower()
 
-    if source_name == "PubMed":
-        return "Strong academic source", (
-            "Indexed in PubMed. Individual article quality "
-            "and study design still require review."
+    if name == "PubMed":
+        return (
+            "Strong academic discovery source",
+            "Indexed in PubMed. Individual study quality "
+            "and peer-review status should still be checked."
         )
 
-    if source_name == "arXiv":
-        return "Research preprint", (
-            "Research paper hosted on arXiv. "
-            "Peer-review status must be checked separately."
+    if name == "arXiv":
+        return (
+            "Research preprint",
+            "Hosted on arXiv. Peer-review status must be checked."
         )
 
-    if source_name == "OpenAlex":
-        return "Academic discovery source", (
-            "Academic work indexed by OpenAlex. "
-            "Check the original publication and venue."
+    if name == "OpenAlex":
+        return (
+            "Academic discovery source",
+            "Verify the original publication and its venue."
         )
 
-    if source_name == "GitHub":
+    if name == "GitHub":
 
-        if "langchain-ai/langgraph" in url:
-            return "Official project repository candidate", (
-                "Matches the LangGraph project organization. "
-                "Verify the repository and relevant release."
+        if "github.com/langchain-ai/langgraph" in url:
+            return (
+                "Official project repository candidate",
+                "Repository belongs to the LangChain AI organization."
             )
 
-        return "Community repository", (
-            "A GitHub repository. Ownership, maintenance "
-            "and technical accuracy need verification."
+        return (
+            "Community repository",
+            "Check ownership, maintenance and implementation quality."
         )
 
-    if source_name == "Official Documentation":
-        return "Documentation candidate", (
-            "The result appears to come from a recognized "
-            "documentation domain. Verify the exact page."
+    if name == "Official Documentation":
+        return (
+            "Documentation candidate",
+            "Recognized documentation domain. Verify the exact page."
         )
 
-    return "Unverified web source", (
-        "Check the publisher, authorship, accuracy and "
-        "publication context before relying on it."
+    return (
+        "Unverified web source",
+        "Publisher and technical accuracy require verification."
     )
 
 
-# =========================================================
+# =====================================================
 # GEMINI SOURCE EVALUATION
-# =========================================================
+# =====================================================
 
 def evaluate_sources(topic, sources):
 
-    if not sources:
-        return []
+    compact = []
 
-    compact_sources = []
-
-    for index, source in enumerate(sources):
-
-        compact_sources.append({
-            "id": index,
+    for i, source in enumerate(sources):
+        compact.append({
+            "id": i,
             "title": source.get("title", ""),
             "description": source.get("abstract", "")[:1200],
             "source": source.get("source", ""),
@@ -607,43 +527,29 @@ def evaluate_sources(topic, sources):
         })
 
     prompt = f"""
-You are an academic and technical research source evaluator.
+Evaluate the following research sources.
 
-Research topic:
-{topic}
-
-Evaluate the following sources individually.
+Research topic: {topic}
 
 Sources:
-{json.dumps(compact_sources, ensure_ascii=False)}
+{json.dumps(compact, ensure_ascii=False)}
 
-For every source return:
-
+For each source return:
 - id
-- relevance_score: integer from 0 to 100
-- relevance_reason: concise explanation
-- reliability_assessment: one of High, Medium, Low
-- reliability_reason: concise explanation
+- relevance_score: integer 0 to 100
+- relevance_reason
+- reliability_assessment: High, Medium or Low
+- reliability_reason
 - decision: Keep or Reject
 
-Evaluation rules:
+Rules:
+- Evaluate actual relevance, not just keyword overlap.
+- Do not invent authors, peer review or publication quality.
+- Official documentation can be authoritative for API behavior.
+- Community GitHub projects are not automatically official.
+- Reject clearly unrelated sources.
 
-1. Relevance must be based on the actual title and description.
-2. Do not assume a source is relevant just because its title
-   contains one keyword from the topic.
-3. Official documentation can be highly reliable for API behavior.
-4. GitHub community repositories must not automatically
-   be treated as official.
-5. arXiv papers may be preprints, not peer-reviewed.
-6. PubMed indexing does not automatically guarantee
-   high study quality.
-7. Do not invent facts about authors, publication venues,
-   peer review or source credibility.
-8. Reject sources that are clearly unrelated.
-9. Keep sources that meaningfully help answer the topic.
-
-Return ONLY valid JSON in this format:
-
+Return only JSON:
 {{
   "evaluations": [
     {{
@@ -659,56 +565,45 @@ Return ONLY valid JSON in this format:
 """
 
     try:
-
-        response = gemini_response(prompt)
-        data = extract_json(response)
-
-        evaluations = data.get("evaluations", [])
-
+        data = parse_json(ask_gemini(prompt))
         evaluation_map = {
             item["id"]: item
-            for item in evaluations
+            for item in data.get("evaluations", [])
             if isinstance(item.get("id"), int)
         }
 
-        final_results = []
+        results = []
 
-        for index, source in enumerate(sources):
+        for i, source in enumerate(sources):
 
-            evaluation = evaluation_map.get(index)
+            evaluation = evaluation_map.get(i)
 
             if not evaluation:
                 continue
 
-            source["relevance_score"] = max(
-                0, min(100, int(evaluation.get("relevance_score", 0)))
-            )
+            score = int(evaluation.get("relevance_score", 0))
 
+            source["relevance_score"] = max(0, min(100, score))
             source["relevance_reason"] = evaluation.get(
-                "relevance_reason", "No explanation provided."
+                "relevance_reason", ""
             )
-
             source["reliability_assessment"] = evaluation.get(
                 "reliability_assessment", "Unknown"
             )
-
             source["reliability_reason"] = evaluation.get(
-                "reliability_reason", "No explanation provided."
+                "reliability_reason", ""
             )
+            source["decision"] = evaluation.get("decision", "Reject")
 
-            source["decision"] = evaluation.get(
-                "decision", "Reject"
-            )
-
-            quality, quality_reason = estimate_source_quality(source)
+            quality, explanation = estimate_source_quality(source)
 
             source["source_quality"] = quality
-            source["source_quality_reason"] = quality_reason
+            source["source_quality_reason"] = explanation
 
-            final_results.append(source)
+            results.append(source)
 
         return sorted(
-            final_results,
+            results,
             key=lambda x: x["relevance_score"],
             reverse=True
         )
@@ -718,110 +613,252 @@ Return ONLY valid JSON in this format:
         return []
 
 
-# =========================================================
-# DISPLAY RESULTS
-# =========================================================
+# =====================================================
+# DISPLAY EVALUATED SOURCES
+# =====================================================
 
 def display_sources(sources):
 
-    if not sources:
-        st.warning("No sources passed the evaluation.")
-        return
-
-    kept_sources = [
-        source for source in sources
-        if source.get("decision", "").lower() == "keep"
+    kept = [
+        s for s in sources
+        if s.get("decision", "").lower() == "keep"
     ]
 
-    rejected_sources = [
-        source for source in sources
-        if source.get("decision", "").lower() != "keep"
+    rejected = [
+        s for s in sources
+        if s.get("decision", "").lower() != "keep"
     ]
 
     st.subheader("📊 Source Evaluation Summary")
 
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric("Sources Evaluated", len(sources))
-    col2.metric("Sources Kept", len(kept_sources))
-    col3.metric("Sources Rejected", len(rejected_sources))
-
-    st.divider()
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Evaluated", len(sources))
+    c2.metric("Kept", len(kept))
+    c3.metric("Rejected", len(rejected))
 
     st.subheader("✅ Relevant Sources")
 
-    if not kept_sources:
-        st.info("No sources were accepted by the evaluator.")
-
-    for index, source in enumerate(kept_sources, 1):
+    for i, source in enumerate(kept, 1):
 
         with st.expander(
-            f"{index}. {source.get('title', 'Untitled')} "
-            f"— {source.get('relevance_score', 0)}/100",
-            expanded=index == 1
+            f"{i}. {source['title']} — {source['relevance_score']}/100",
+            expanded=i == 1
         ):
 
-            st.write("**Source:**", source.get("source"))
-            st.write("**Type:**", source.get("type"))
-            st.write(
-                "**Relevance score:**",
-                f"{source.get('relevance_score', 0)}/100"
-            )
+            st.write("**Source:**", source["source"])
+            st.write("**Type:**", source["type"])
+            st.write("**Relevance:**", source["relevance_score"])
+            st.progress(source["relevance_score"] / 100)
 
-            st.progress(
-                source.get("relevance_score", 0) / 100
-            )
-
-            st.write(
-                "**Why relevant:**",
-                source.get("relevance_reason")
-            )
-
-            st.write(
-                "**Reliability:**",
-                source.get("reliability_assessment")
-            )
-
-            st.write(
-                "**Reliability explanation:**",
-                source.get("reliability_reason")
-            )
-
-            st.write(
-                "**Source classification:**",
-                source.get("source_quality")
-            )
-
-            st.caption(source.get("source_quality_reason"))
+            st.write("**Why relevant:**", source["relevance_reason"])
+            st.write("**Reliability:**", source["reliability_assessment"])
+            st.write("**Reliability explanation:**", source["reliability_reason"])
+            st.write("**Source classification:**", source["source_quality"])
+            st.caption(source["source_quality_reason"])
 
             if source.get("abstract"):
                 st.write("**Description / Abstract:**")
                 st.write(source["abstract"][:1500])
 
-            st.markdown(
-                f"[Open source]({source.get('url', '')})"
-            )
+            st.markdown(f"[Open source]({source['url']})")
 
-    if rejected_sources:
+    if rejected:
 
-        st.divider()
         st.subheader("❌ Rejected Sources")
 
-        for source in rejected_sources:
-
+        for source in rejected:
             st.write(
-                f"**{source.get('title', 'Untitled')}** "
-                f"— {source.get('relevance_score', 0)}/100"
+                f"**{source['title']}** — "
+                f"{source['relevance_score']}/100"
             )
+            st.caption(source["relevance_reason"])
 
-            st.caption(
-                source.get("relevance_reason", "")
+    return kept
+
+
+# =====================================================
+# NEW: RESEARCH CATEGORIZATION ENGINE
+# =====================================================
+
+def categorize_research(topic, sources):
+
+    if not sources:
+        return None
+
+    source_data = []
+
+    for i, source in enumerate(sources):
+
+        source_data.append({
+            "source_id": i,
+            "title": source.get("title", ""),
+            "description": source.get("abstract", "")[:1200],
+            "source_type": source.get("type", ""),
+            "source_name": source.get("source", ""),
+            "url": source.get("url", ""),
+            "relevance_score": source.get("relevance_score", 0)
+        })
+
+    prompt = f"""
+You are an expert multidisciplinary research analyst.
+
+Research topic:
+{topic}
+
+These sources have already passed an initial relevance evaluation:
+
+{json.dumps(source_data, ensure_ascii=False)}
+
+Your task is to organize these sources into meaningful research categories.
+
+Instructions:
+
+1. Identify 3 to 6 categories based on the actual research topic.
+2. Generate category names dynamically. Do not use fixed categories.
+3. Every source must be assigned to at least one suitable category.
+4. A source may belong to multiple categories if genuinely relevant.
+5. Use only the supplied source IDs.
+6. Do not invent information that is not present in the source descriptions.
+7. Explain what each category covers.
+8. Explain what each source contributes to its category.
+9. Identify research gaps that cannot be adequately answered by the supplied sources.
+10. Do not claim that the sources prove something unless their descriptions support it.
+
+Return ONLY valid JSON in this structure:
+
+{{
+  "categories": [
+    {{
+      "category_name": "Category name",
+      "description": "What this research category covers",
+      "source_ids": [0, 1],
+      "category_insight": "What the available sources contribute"
+    }}
+  ],
+  "research_gaps": [
+    "A research question or area not adequately covered"
+  ],
+  "overall_observation": "Short overview of the source collection"
+}}
+"""
+
+    try:
+
+        response = ask_gemini(prompt)
+        data = parse_json(response)
+
+        valid_ids = set(range(len(sources)))
+
+        categories = []
+
+        for category in data.get("categories", []):
+
+            ids = category.get("source_ids", [])
+
+            valid_source_ids = [
+                source_id for source_id in ids
+                if isinstance(source_id, int)
+                and source_id in valid_ids
+            ]
+
+            categories.append({
+                "category_name": category.get(
+                    "category_name", "Unnamed Category"
+                ),
+                "description": category.get("description", ""),
+                "source_ids": valid_source_ids,
+                "category_insight": category.get(
+                    "category_insight", ""
+                )
+            })
+
+        return {
+            "categories": categories,
+            "research_gaps": data.get("research_gaps", []),
+            "overall_observation": data.get(
+                "overall_observation", ""
             )
+        }
+
+    except Exception as e:
+        st.error(f"Research categorization failed: {e}")
+        return None
 
 
-# =========================================================
-# MAIN RESEARCH WORKFLOW
-# =========================================================
+# =====================================================
+# DISPLAY RESEARCH CATEGORIES
+# =====================================================
+
+def display_categories(result, sources):
+
+    if not result:
+        st.warning("No research categories were generated.")
+        return
+
+    st.subheader("🗂️ Research Categories")
+
+    categories = result.get("categories", [])
+
+    st.write(
+        f"Gemini identified **{len(categories)} research categories**."
+    )
+
+    for i, category in enumerate(categories, 1):
+
+        with st.expander(
+            f"{i}. {category['category_name']}",
+            expanded=True
+        ):
+
+            st.write("**Category description:**")
+            st.write(category["description"])
+
+            st.write("**Category insight:**")
+            st.write(category["category_insight"])
+
+            st.write("**Sources contributing to this category:**")
+
+            if not category["source_ids"]:
+                st.info("No sources assigned.")
+            else:
+
+                for source_id in category["source_ids"]:
+
+                    source = sources[source_id]
+
+                    st.markdown(
+                        f"- **{source['title']}** "
+                        f"({source['source']})"
+                    )
+
+                    st.caption(
+                        f"Relevance: {source.get('relevance_score', 0)}/100"
+                    )
+
+                    st.markdown(
+                        f"[Open source]({source['url']})"
+                    )
+
+    st.divider()
+    st.subheader("🔍 Research Gaps")
+
+    gaps = result.get("research_gaps", [])
+
+    if gaps:
+        for gap in gaps:
+            st.markdown(f"- {gap}")
+    else:
+        st.info("No research gaps were identified.")
+
+    st.divider()
+    st.subheader("🧠 Overall Research Observation")
+
+    st.write(result.get("overall_observation", ""))
+
+
+# =====================================================
+# MAIN WORKFLOW
+# =====================================================
 
 st.divider()
 st.header("🔎 Start Your Research")
@@ -834,13 +871,12 @@ topic = st.text_input(
 if st.button("🚀 Start Research", type="primary"):
 
     if not topic.strip():
+
         st.warning("Please enter a research topic.")
 
     else:
 
-        with st.spinner("Identifying research domain..."):
-
-            domain_info = detect_research_domain(topic)
+        domain_info = detect_domain(topic)
 
         if domain_info:
 
@@ -862,9 +898,9 @@ if st.button("🚀 Start Research", type="primary"):
 
             st.write(domain_info["reason"])
 
-            # ---------------------------------------------
+            # -----------------------------------------
             # RETRIEVAL
-            # ---------------------------------------------
+            # -----------------------------------------
 
             sources = []
 
@@ -874,52 +910,41 @@ if st.button("🚀 Start Research", type="primary"):
 
                     st.subheader("🧬 Searching PubMed...")
 
-                    with st.spinner("Retrieving PubMed articles..."):
-                        sources = search_pubmed(topic, 5)
+                    sources = search_pubmed(topic, 5)
 
                 elif domain_info["domain"] == "computer_science":
 
                     st.subheader("💻 Searching arXiv...")
 
-                    with st.spinner("Retrieving research papers..."):
-                        sources = search_arxiv(topic, 5)
+                    sources = search_arxiv(topic, 5)
 
                 elif domain_info["domain"] == "general_academic":
 
                     st.subheader("📚 Searching OpenAlex...")
 
-                    with st.spinner("Retrieving academic works..."):
-                        sources = search_openalex(topic, 5)
+                    sources = search_openalex(topic, 5)
 
                 elif domain_info["domain"] == "software_technical":
 
                     st.subheader("🛠️ Searching GitHub and Documentation...")
 
-                    with st.spinner("Searching GitHub repositories..."):
-                        github_sources = search_github(topic, 5)
+                    with st.spinner("Searching GitHub..."):
+                        github = search_github(topic, 5)
 
                     with st.spinner("Searching documentation..."):
-                        documentation_sources = search_documentation(
-                            topic, 5
-                        )
+                        docs = search_documentation(topic, 5)
 
-                    sources = github_sources + documentation_sources
+                    sources = github + docs
 
-                    st.write(
-                        f"GitHub repositories found: {len(github_sources)}"
-                    )
+                    st.write(f"GitHub repositories found: {len(github)}")
+                    st.write(f"Documentation results found: {len(docs)}")
 
-                    st.write(
-                        "Documentation results found: "
-                        f"{len(documentation_sources)}"
-                    )
-
-                # -----------------------------------------
+                # -------------------------------------
                 # DEDUPLICATION
-                # -----------------------------------------
+                # -------------------------------------
 
-                unique_sources = {}
-                
+                unique = {}
+
                 for source in sources:
 
                     key = (
@@ -928,50 +953,75 @@ if st.button("🚀 Start Research", type="primary"):
                     )
 
                     if key:
-                        unique_sources[key] = source
+                        unique[key] = source
 
-                sources = list(unique_sources.values())
+                sources = list(unique.values())
 
                 st.write(f"Unique sources retrieved: {len(sources)}")
 
                 if not sources:
-                    st.warning(
-                        "No sources were retrieved. "
-                        "Try a broader or differently worded topic."
-                    )
+
+                    st.warning("No sources found. Try another topic.")
 
                 else:
 
-                    # -------------------------------------
-                    # AI EVALUATION
-                    # -------------------------------------
+                    # ---------------------------------
+                    # SOURCE EVALUATION
+                    # ---------------------------------
 
                     st.divider()
                     st.subheader("🧠 AI-Powered Source Evaluation")
 
-                    with st.spinner(
-                        "Gemini is evaluating relevance and reliability..."
-                    ):
+                    with st.spinner("Gemini is evaluating the sources..."):
 
-                        evaluated_sources = evaluate_sources(
-                            topic,
-                            sources
-                        )
+                        evaluated = evaluate_sources(topic, sources)
 
-                    if evaluated_sources:
-                        display_sources(evaluated_sources)
+                    if evaluated:
 
-                        st.success(
-                            "Source retrieval and AI evaluation completed!"
-                        )
+                        accepted = display_sources(evaluated)
+
+                        st.success("Source evaluation completed!")
+
+                        # -----------------------------
+                        # RESEARCH CATEGORIZATION
+                        # -----------------------------
+
+                        if accepted:
+
+                            st.divider()
+
+                            st.subheader(
+                                "🗂️ AI-Powered Research Categorization"
+                            )
+
+                            with st.spinner(
+                                "Gemini is organizing sources into research categories..."
+                            ):
+
+                                category_result = categorize_research(
+                                    topic,
+                                    accepted
+                                )
+
+                            if category_result:
+
+                                display_categories(
+                                    category_result,
+                                    accepted
+                                )
+
+                                st.success(
+                                    "Research categorization completed!"
+                                )
 
             except Exception as e:
+
                 st.error(f"Research workflow error: {e}")
 
 
-# =========================================================
+# =====================================================
 # FOOTER
-# =========================================================
+# =====================================================
 
 st.divider()
 
@@ -980,6 +1030,6 @@ st.caption(
 )
 
 st.caption(
-    "AI evaluations are preliminary assessments. "
-    "Verify source relevance, publication quality and claims independently."
+    "AI-generated categorization and evaluations are preliminary. "
+    "Verify source claims and research coverage independently."
 )
