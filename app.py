@@ -533,35 +533,129 @@ def search_github(topic, limit=5):
     return results[:result_limit]
 
 
+
+
+def search_github_issues(topic, limit=5):
+    """
+    Search GitHub issues and pull requests for implementation-level evidence.
+    These are discussion/issue records, not automatically verified solutions.
+    """
+    if "langgraph" not in topic.lower():
+        return []
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "AI-Research-Agent"
+    }
+
+    queries = [
+        'repo:langchain-ai/langgraph "state schema"',
+        'repo:langchain-ai/langgraph checkpoint migration',
+        '"LangGraph" "backward compatibility"'
+    ]
+
+    found = {}
+    errors = []
+
+    for query in queries:
+        try:
+            response = requests.get(
+                "https://api.github.com/search/issues",
+                headers=headers,
+                params={
+                    "q": query,
+                    "per_page": 5,
+                    "sort": "updated",
+                    "order": "desc"
+                },
+                timeout=18
+            )
+
+            if response.status_code in (403, 429):
+                errors.append("GitHub issue-search rate limit or access restriction.")
+                break
+
+            response.raise_for_status()
+
+            for item in response.json().get("items", []):
+                url = item.get("html_url", "")
+                title = item.get("title", "")
+                if not url or not title:
+                    continue
+
+                # Exclude unrelated discussions without LangGraph in their
+                # repository path or title/body text.
+                repository = item.get("repository_url", "")
+                text_blob = (
+                    title + " " + (item.get("body") or "") + " " + repository
+                ).lower()
+                if "langgraph" not in text_blob and "langchain-ai/langgraph" not in repository.lower():
+                    continue
+
+                is_pr = "pull_request" in item
+                found[url] = {
+                    "title": title,
+                    "abstract": (item.get("body") or "")[:2600],
+                    "url": url,
+                    "authors": item.get("user", {}).get("login", ""),
+                    "date": item.get("updated_at", ""),
+                    "source": "GitHub Issues/Discussions",
+                    "type": "Pull Request" if is_pr else "Issue / Discussion",
+                    "state": item.get("state", "unknown"),
+                    "comments": item.get("comments", 0),
+                    "retrieval_method": "GitHub Search API"
+                }
+
+        except requests.RequestException as exc:
+            errors.append(f"GitHub issue search failed: {exc}")
+
+    if errors:
+        for message in errors[:2]:
+            st.caption(message)
+
+    # Prefer issue threads with substantive descriptions and discussion.
+    results = list(found.values())
+    results.sort(
+        key=lambda item: (
+            min(len(item.get("abstract", "")), 2600),
+            item.get("comments", 0)
+        ),
+        reverse=True
+    )
+    return results[:limit]
+
+
+
 # =====================================================
 # OFFICIAL DOCUMENTATION SEARCH
 # =====================================================
 
 LANGGRAPH_OFFICIAL_DOCS = [
     {
-        "title": "LangGraph backward compatibility and graph migrations",
+        "title": "LangGraph backward compatibility",
         "url": "https://docs.langchain.com/oss/python/langgraph/backward-compatibility",
         "fallback": (
-            "Official LangGraph guide to updating production graph code "
-            "while remaining compatible with persisted checkpoints and "
-            "in-flight runs. Covers technical compatibility, state keys, "
-            "node changes, and safer migration patterns."
+            "Official LangGraph guide explaining technical compatibility, "
+            "business compatibility, persisted checkpoints, interrupted runs, "
+            "state changes, and migration patterns."
         )
     },
     {
-        "title": "Define and update LangGraph state",
-        "url": "https://docs.langchain.com/oss/python/langgraph/graph-api-state",
+        "title": "LangGraph Graph API overview — Graph migrations",
+        "url": "https://docs.langchain.com/oss/python/langgraph/graph-api.md",
         "fallback": (
-            "Official LangGraph documentation covering graph state schemas, "
-            "TypedDict and Pydantic state, reducers, and state updates."
+            "Official Graph API documentation includes a dedicated Graph "
+            "migrations section. It explains which node, edge, and state-schema "
+            "changes are safe for completed versus interrupted threads; adding "
+            "or removing state keys; key renames; and incompatible type changes."
         )
     },
     {
         "title": "LangGraph persistence",
         "url": "https://docs.langchain.com/oss/python/langgraph/persistence",
         "fallback": (
-            "Official guide explaining LangGraph persistence, including "
-            "thread-scoped checkpoints, checkpointers, stores, and recovery."
+            "Official guide explaining thread-scoped checkpoints, checkpointers, "
+            "stores, state snapshots, and resuming graph execution."
         )
     },
     {
@@ -573,11 +667,11 @@ LANGGRAPH_OFFICIAL_DOCS = [
         )
     },
     {
-        "title": "What's new in LangGraph v1",
-        "url": "https://docs.langchain.com/oss/python/releases/langgraph-v1",
+        "title": "Use the LangGraph Graph API",
+        "url": "https://docs.langchain.com/oss/python/langgraph/use-graph-api",
         "fallback": (
-            "Official LangGraph v1 release information covering API stability, "
-            "checkpointing, persistence, and changes to prebuilt agent APIs."
+            "Official practical guide to building graphs, defining state, "
+            "nodes, edges, and controlling graph execution."
         )
     },
     {
@@ -589,6 +683,101 @@ LANGGRAPH_OFFICIAL_DOCS = [
         )
     }
 ]
+
+
+
+
+LANGGRAPH_MIGRATION_COMPANION_SOURCES = [
+    {
+        "title": "Managing State Schema Changes Across LangSmith Deployment Versions",
+        "url": (
+            "https://support.langchain.com/articles/"
+            "1785884356-managing-state-schema-changes-across-langsmith-deployment-versions"
+            "?threadId=287385c9-5fa7-4896-af21-8a75e160e71b"
+        ),
+        "source": "LangChain Support Portal",
+        "type": "Support Knowledge Article",
+        "authors": "LangChain Support",
+        "fallback": (
+            "LangChain support article on checkpoint restoration when state "
+            "schemas change between deployments. It provides a compatibility "
+            "matrix for adding, removing, renaming, and changing field types; "
+            "safe defaults for new fields; and constraints on interrupted threads."
+        )
+    },
+    {
+        "title": "Checkpoint migration and rollback — LangGraph Stateful Agent Lab",
+        "url": "https://www.nexgencoders.com/paths/langgraph-stateful-agents/44",
+        "source": "Technical Tutorial",
+        "type": "Practical Migration Tutorial",
+        "authors": "Abhijith N M / nexGenCoders",
+        "fallback": (
+            "Practical LangGraph lesson updated November 29, 2026. It walks "
+            "through versioned, pure and idempotent state migrations; reading "
+            "paused checkpoint state; migrating a fork before resume; rejecting "
+            "unknown newer schemas; replay tests; and rollback planning."
+        )
+    },
+    {
+        "title": "State Architecture for Agent Networks: The Resume Is the Dangerous Part",
+        "url": "https://ranjankumar.in/state-architecture-agent-networks-langgraph-checkpointing",
+        "source": "Engineering Blog",
+        "type": "Technical Architecture Article",
+        "authors": "Ranjan Kumar",
+        "fallback": (
+            "Engineering article dated June 15, 2026, discussing stale state "
+            "after checkpoint resume, schema-version handling, re-observing "
+            "external state, and reconciliation before agents take further actions. "
+            "This is adjacent context rather than a direct LangGraph migration guide."
+        )
+    }
+]
+
+
+def fetch_companion_source(page):
+    """Fetch a known companion page; retain a clearly labelled excerpt if blocked."""
+    try:
+        response = requests.get(
+            page["url"],
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; AI-Research-Agent/1.0)",
+                "Accept": "text/html"
+            },
+            timeout=18
+        )
+        response.raise_for_status()
+
+        soup = BeautifulSoup(response.text, "html.parser")
+        for element in soup(["script", "style", "nav", "footer", "header", "noscript"]):
+            element.decompose()
+
+        heading = soup.find("h1")
+        title = heading.get_text(" ", strip=True) if heading else page["title"]
+        root = soup.find("main") or soup.find("article") or soup
+        text = re.sub(r"\s+", " ", root.get_text(" ", strip=True)).strip()
+
+        if len(text) < 120:
+            text = page["fallback"]
+            method = "Known source URL; indexed summary fallback"
+        else:
+            method = "Fetched page"
+
+    except requests.RequestException:
+        title = page["title"]
+        text = page["fallback"]
+        method = "Known source URL; indexed summary fallback"
+
+    return {
+        "title": title or page["title"],
+        "abstract": text[:3000],
+        "url": page["url"],
+        "authors": page["authors"],
+        "date": "",
+        "source": page["source"],
+        "type": page["type"],
+        "retrieval_method": method
+    }
+
 
 
 def fetch_official_doc_page(page):
@@ -692,6 +881,23 @@ def search_documentation(topic, limit=5):
         for item in official_results:
             results[item["url"].rstrip("/").lower()] = item
 
+        # Add focused companion material only for migration/schema/checkpoint
+        # research, rather than polluting every generic LangGraph query.
+        migration_focus_terms = (
+            "migration", "schema", "checkpoint", "backward compatibility",
+            "state management", "rollback", "version"
+        )
+        if any(term in topic.lower() for term in migration_focus_terms):
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                companion_results = list(
+                    executor.map(
+                        fetch_companion_source,
+                        LANGGRAPH_MIGRATION_COMPANION_SOURCES
+                    )
+                )
+            for item in companion_results:
+                results[item["url"].rstrip("/").lower()] = item
+
     if is_langgraph:
         queries = [
             'site:docs.langchain.com/oss/python/langgraph "backward compatibility"',
@@ -776,7 +982,7 @@ def search_documentation(topic, limit=5):
 
     # For LangGraph, keep the direct official pages at the front and allow
     # a wider result set so migration topics have enough evidence to evaluate.
-    result_limit = max(limit, 8) if is_langgraph else max(limit, 5)
+    result_limit = max(limit, 12) if is_langgraph else max(limit, 5)
     return documentation[:result_limit]
 
 
@@ -823,8 +1029,32 @@ def estimate_source_quality(source):
 
     if name == "Official Documentation":
         return (
-            "Documentation candidate",
-            "Recognized documentation domain. Verify the exact page."
+            "Official LangChain documentation",
+            "Published in the LangChain documentation set; check the exact page and version context."
+        )
+
+    if name == "LangChain Support Portal":
+        return (
+            "First-party support knowledge article",
+            "Published on LangChain's support portal; confirm applicability to the deployed LangGraph/LangSmith version."
+        )
+
+    if name == "GitHub Issues/Discussions":
+        return (
+            "Project issue or community discussion",
+            "Issue threads can reveal practical problems, but reports may be unresolved and are not proof of intended framework behavior."
+        )
+
+    if name == "Technical Tutorial":
+        return (
+            "Independent technical tutorial",
+            "Contains practical migration guidance, but verify code examples against current official documentation."
+        )
+
+    if name == "Engineering Blog":
+        return (
+            "Independent engineering commentary",
+            "Useful architectural context; distinguish the author's recommendations from official framework guarantees."
         )
 
     return (
@@ -872,10 +1102,19 @@ Rules:
 - Keyword overlap alone is not enough.
 - A general introduction to LangGraph is not automatically relevant to
   state-schema migration.
-- Prefer documentation that directly explains graph migrations, backward
-  compatibility, state schemas, checkpoints, or persistence for this topic.
+- Prefer sources that directly explain graph migrations, backward
+  compatibility, state-schema evolution, checkpoint migration, paused-thread
+  resume behavior, migration tests, or rollback for this topic.
+- The Graph API overview's "Graph migrations" section is directly relevant,
+  even though it appears inside a broader Graph API page.
+- A first-party LangChain Support Portal article about schema changes is
+  directly relevant support guidance, but distinguish it from core docs.
+- Practical tutorials can be relevant when they provide concrete migration,
+  replay, testing, or rollback steps; assess them as secondary sources.
 - Official documentation may be authoritative for the behavior it documents;
   relevance and authority are separate dimensions.
+- GitHub issues are evidence of reported questions/problems, not automatically
+  proof of resolved behavior or an officially recommended solution.
 - A community repository is not automatically official or production-ready.
 - Do not invent authorship, peer review, tests, benchmarks, versions, or contents.
 - Reject clearly unrelated sources.
@@ -1329,8 +1568,11 @@ Critical evidence rules:
   point in their supplied text.
 - Only report disagreement when the supplied text actually conflicts. If no
   conflict can be established, say that no clear contradiction was identified.
-- Do not treat multiple pages from the same project as independent scientific
-  confirmation.
+- Do not treat multiple pages from the same project or publisher as
+  independent confirmation. When they agree, describe this as consistent
+  guidance from that publisher, not independent corroboration.
+- Distinguish official framework guidance, first-party support advice,
+  GitHub issue reports, and independent tutorials.
 - Use only valid integer source IDs from the supplied list.
 - If the evidence is too thin, say so clearly and lower confidence.
 
@@ -1594,23 +1836,39 @@ if st.button("🚀 Start Research", type="primary"):
 
                     st.subheader("🛠️ Searching GitHub and Documentation...")
 
-                    with st.spinner("Searching GitHub..."):
+                    with st.spinner("Searching GitHub repositories..."):
                         github = search_github(topic, 5)
 
-                    with st.spinner("Searching documentation..."):
+                    with st.spinner("Searching GitHub issues and discussions..."):
+                        github_issues = search_github_issues(topic, 5)
+
+                    with st.spinner("Searching documentation and migration guides..."):
                         docs = search_documentation(topic, 5)
 
-                    sources = github + docs
+                    sources = github + github_issues + docs
 
                     st.write(f"GitHub repositories found: {len(github)}")
-                    st.write(f"Documentation results found: {len(docs)}")
+                    st.write(f"GitHub issues / pull requests found: {len(github_issues)}")
+                    st.write(f"Documentation and technical guides found: {len(docs)}")
+
                     official_docs = sum(
                         1 for item in docs
                         if item.get("source") == "Official Documentation"
                     )
+                    support_sources = sum(
+                        1 for item in docs
+                        if item.get("source") == "LangChain Support Portal"
+                    )
+                    independent_guides = sum(
+                        1 for item in docs
+                        if item.get("source") in (
+                            "Technical Tutorial", "Engineering Blog"
+                        )
+                    )
                     st.caption(
-                        f"Official documentation pages: {official_docs} | "
-                        f"Supplementary web results: {len(docs) - official_docs}"
+                        f"Official documentation: {official_docs} | "
+                        f"LangChain support articles: {support_sources} | "
+                        f"Independent technical sources: {independent_guides}"
                     )
 
                 # -------------------------------------
@@ -1712,9 +1970,11 @@ if st.button("🚀 Start Research", type="primary"):
                                     )
                             else:
                                 st.info(
-                                    "Cross-source analysis needs at least two "
-                                    "accepted sources. The current run has "
-                                    f"{len(accepted)}."
+                                    "Cross-source analysis was not generated because "
+                                    "fewer than two sources passed the 70/100 filter. "
+                                    f"This run has {len(accepted)} accepted source(s). "
+                                    "The agent is avoiding a misleading cross-source "
+                                    "comparison rather than lowering the threshold."
                                 )
 
             except Exception as e:
